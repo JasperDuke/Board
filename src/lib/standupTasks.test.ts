@@ -8,6 +8,8 @@ import {
   mergeOpenTasksForDate,
   parseLegacySummaryToday,
   parseStoredTodayTasks,
+  computeSkippedRollTaskIds,
+  parseSkippedRollTaskIds,
   summarizeTaskCompletion,
   syncTodayTasksWithYesterday,
   tasksToSummaryToday,
@@ -50,29 +52,65 @@ describe("standupTasks", () => {
     expect(summary).toContain("- [x] Write docs");
   });
 
-  it("carries only overdue structured tasks from older days", () => {
-    const merged = mergeOpenTasksForDate(
+  it("does not carry tasks from days before the previous standup day", () => {
+    const mondayTask = {
+      id: "task-mon",
+      text: "Monday task",
+      deadline: "2026-09-08",
+      done: false,
+      carriedFrom: null,
+      sortOrder: 0,
+    };
+
+    const wednesday = buildEditableTasksForDate(
       [
         {
-          date: "2026-09-06",
-          todayTasks: [
-            {
-              id: "task-1",
-              text: "Bugfix",
-              deadline: "2026-09-06",
-              done: false,
-              carriedFrom: null,
-              sortOrder: 0,
-            },
-          ],
+          date: "2026-09-08",
+          todayTasks: [mondayTask],
         },
       ],
+      {
+        date: "2026-09-09",
+        todayTasks: [
+          {
+            id: "task-tue",
+            text: "Tuesday task",
+            deadline: "2026-09-10",
+            done: false,
+            carriedFrom: null,
+            sortOrder: 0,
+          },
+        ],
+      },
       null,
-      "2026-09-09"
+      "2026-09-10"
     );
 
-    expect(merged).toHaveLength(1);
-    expect(merged[0].text).toBe("Bugfix");
+    expect(wednesday).toHaveLength(1);
+    expect(wednesday[0].text).toBe("Tuesday task");
+  });
+
+  it("does not roll finished or removed previous-day tasks forward", () => {
+    const wednesday = buildEditableTasksForDate(
+      [],
+      {
+        date: "2026-09-09",
+        todayTasks: [
+          {
+            id: "task-done",
+            text: "Finished Tuesday",
+            deadline: "2026-09-09",
+            done: true,
+            carriedFrom: null,
+            sortOrder: 0,
+          },
+        ],
+      },
+      null,
+      "2026-09-10"
+    );
+
+    expect(wednesday).toHaveLength(0);
   });
 
   it("rolls unfinished tasks from the previous standup day into today", () => {
@@ -108,6 +146,101 @@ describe("standupTasks", () => {
     expect(editable).toHaveLength(1);
     expect(editable[0].text).toBe("Still open");
     expect(editable[0].carriedFrom).toBe("2026-09-09");
+  });
+
+  it("hides rolled tasks on today when they are in skippedRollTaskIds", () => {
+    const previousDayEntry = {
+      date: "2026-09-08",
+      todayTasks: [
+        {
+          id: "task-1",
+          text: "Rolled task",
+          deadline: "2026-09-08",
+          done: false,
+          carriedFrom: null,
+          sortOrder: 0,
+        },
+      ],
+    };
+
+    const editable = buildEditableTasksForDate(
+      [previousDayEntry],
+      previousDayEntry,
+      { date: "2026-09-09", skippedRollTaskIds: ["task-1"] },
+      "2026-09-09"
+    );
+
+    expect(editable).toHaveLength(0);
+  });
+
+  it("records skipped roll ids when today omits yesterday's open tasks", () => {
+    const previousDayEntry = {
+      date: "2026-09-08",
+      todayTasks: [
+        {
+          id: "task-1",
+          text: "Rolled task",
+          deadline: "2026-09-08",
+          done: false,
+          carriedFrom: null,
+          sortOrder: 0,
+        },
+      ],
+    };
+
+    const skipped = computeSkippedRollTaskIds(previousDayEntry, [], []);
+    expect(skipped).toEqual(["task-1"]);
+
+    const restored = computeSkippedRollTaskIds(
+      previousDayEntry,
+      [
+        {
+          id: "task-1",
+          text: "Rolled task",
+          deadline: "2026-09-08",
+          done: false,
+          carriedFrom: "2026-09-08",
+          sortOrder: 0,
+        },
+      ],
+      skipped
+    );
+    expect(restored).toEqual([]);
+  });
+
+  it("does not roll Monday tasks into Wednesday when Tuesday skipped them", () => {
+    const mondayEntry = {
+      date: "2026-09-08",
+      todayTasks: [
+        {
+          id: "task-1",
+          text: "Monday task",
+          deadline: null,
+          done: false,
+          carriedFrom: null,
+          sortOrder: 0,
+        },
+      ],
+    };
+
+    const tuesdayEntry = {
+      date: "2026-09-09",
+      todayTasks: [],
+      skippedRollTaskIds: ["task-1"],
+    };
+
+    const wednesday = buildEditableTasksForDate(
+      [mondayEntry, tuesdayEntry],
+      tuesdayEntry,
+      null,
+      "2026-09-10"
+    );
+
+    expect(wednesday).toHaveLength(0);
+  });
+
+  it("parses skipped roll task ids from json", () => {
+    expect(parseSkippedRollTaskIds(["a", 1, ""])).toEqual(["a"]);
   });
 
   it("syncs today tasks when yesterday tasks are marked finished", () => {
@@ -165,7 +298,12 @@ describe("standupTasks", () => {
         },
       ],
       null,
-      "2026-09-09"
+      "2026-09-09",
+      {
+        date: "2026-09-08",
+        summaryToday: "- Old bullet task\n- Another old task",
+        todayTasks: null,
+      }
     );
 
     expect(merged).toHaveLength(0);

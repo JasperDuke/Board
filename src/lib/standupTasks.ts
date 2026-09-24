@@ -9,10 +9,45 @@ export type StandupPlanTask = {
   sortOrder: number;
 };
 
-type StandupEntryLike = {
+export type StandupEntryLike = {
   date: Date | string;
   summaryToday?: string | null;
   todayTasks?: unknown;
+  skippedRollTaskIds?: unknown;
+};
+
+export const parseSkippedRollTaskIds = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  return value.filter((id): id is string => typeof id === "string" && id.length > 0);
+};
+
+export const computeSkippedRollTaskIds = (
+  previousDayEntry: StandupEntryLike | null,
+  todayTasks: StandupPlanTask[],
+  existingSkipped: string[]
+): string[] => {
+  const rolled = getRolledTasksFromPreviousDay(previousDayEntry);
+  const todayIds = new Set(todayTasks.map((task) => task.id));
+  const skipped = new Set(existingSkipped);
+
+  for (const task of rolled) {
+    if (todayIds.has(task.id)) {
+      skipped.delete(task.id);
+    } else {
+      skipped.add(task.id);
+    }
+  }
+
+  return Array.from(skipped);
+};
+
+export const getTasksAvailableToRollUp = (
+  previousDayEntry: StandupEntryLike | null,
+  todayTasks: StandupPlanTask[]
+): StandupPlanTask[] => {
+  const rolled = getRolledTasksFromPreviousDay(previousDayEntry);
+  const todayIds = new Set(todayTasks.map((task) => task.id));
+  return rolled.filter((task) => !todayIds.has(task.id));
 };
 
 export const toDateKey = (value: Date | string) => {
@@ -164,69 +199,6 @@ export const hasPlanContent = (
   return Boolean(summaryToday?.trim());
 };
 
-export const mergeOpenTasksForDate = (
-  previousEntries: StandupEntryLike[],
-  currentEntry: StandupEntryLike | null,
-  targetDate: Date | string
-): StandupPlanTask[] => {
-  const targetDateKey = toDateKey(targetDate);
-  const openTasks = new Map<string, StandupPlanTask>();
-
-  const sortedPrevious = [...previousEntries].sort((left, right) => {
-    const leftKey = toDateKey(left.date);
-    const rightKey = toDateKey(right.date);
-    return leftKey.localeCompare(rightKey);
-  });
-
-  for (const entry of sortedPrevious) {
-    const entryDateKey = toDateKey(entry.date);
-    if (!entryDateKey || entryDateKey >= targetDateKey) continue;
-
-    const entryTasks = parseStructuredTodayTasks(entry.todayTasks);
-
-    for (const task of entryTasks) {
-      if (!isCarryOverCandidate(task, targetDate)) {
-        if (task.done) {
-          openTasks.delete(task.id);
-        }
-        continue;
-      }
-
-      openTasks.set(task.id, {
-        ...task,
-        carriedFrom: entryDateKey,
-        done: false,
-      });
-    }
-  }
-
-  const currentDateKey = currentEntry ? toDateKey(currentEntry.date) : targetDateKey;
-  const currentTasks = currentEntry
-    ? parseStoredTodayTasks(
-        currentEntry.todayTasks,
-        currentEntry.summaryToday,
-        currentDateKey
-      )
-    : [];
-
-  for (const task of currentTasks) {
-    if (task.done) {
-      openTasks.delete(task.id);
-      continue;
-    }
-
-    openTasks.set(task.id, {
-      ...task,
-      carriedFrom: task.carriedFrom,
-      done: false,
-    });
-  }
-
-  return Array.from(openTasks.values())
-    .sort((left, right) => left.sortOrder - right.sortOrder)
-    .map((task, index) => ({ ...task, sortOrder: index }));
-};
-
 export const buildYesterdayReviewTasks = (
   previousDayEntry: StandupEntryLike | null
 ): StandupPlanTask[] => {
@@ -259,25 +231,23 @@ export const getRolledTasksFromPreviousDay = (
 };
 
 export const buildEditableTasksForDate = (
-  previousEntries: StandupEntryLike[],
+  _previousEntries: StandupEntryLike[],
   previousDayEntry: StandupEntryLike | null,
   currentEntry: StandupEntryLike | null,
-  targetDate: Date | string
+  _targetDate: Date | string
 ): StandupPlanTask[] => {
-  const previousDateKey = previousDayEntry ? toDateKey(previousDayEntry.date) : null;
-  const rolledFromYesterday = getRolledTasksFromPreviousDay(previousDayEntry);
-
-  const olderEntries = previousDateKey
-    ? previousEntries.filter((entry) => toDateKey(entry.date) !== previousDateKey)
-    : previousEntries;
-  const olderCarried = mergeOpenTasksForDate(olderEntries, null, targetDate);
+  const skippedIds = parseSkippedRollTaskIds(currentEntry?.skippedRollTaskIds);
+  const skipped = new Set(skippedIds);
+  const rolledFromYesterday = getRolledTasksFromPreviousDay(previousDayEntry).filter(
+    (task) => !skipped.has(task.id)
+  );
 
   const currentTasks = currentEntry
     ? parseStructuredTodayTasks(currentEntry.todayTasks)
     : [];
 
   const merged = new Map<string, StandupPlanTask>();
-  for (const task of [...olderCarried, ...rolledFromYesterday, ...currentTasks]) {
+  for (const task of [...rolledFromYesterday, ...currentTasks]) {
     merged.set(task.id, task);
   }
 
@@ -288,6 +258,19 @@ export const buildEditableTasksForDate = (
     .sort((left, right) => left.sortOrder - right.sortOrder)
     .map((task, index) => ({ ...task, sortOrder: index }));
 };
+
+export const mergeOpenTasksForDate = (
+  previousEntries: StandupEntryLike[],
+  currentEntry: StandupEntryLike | null,
+  targetDate: Date | string,
+  previousDayEntry: StandupEntryLike | null = null
+): StandupPlanTask[] =>
+  buildEditableTasksForDate(
+    previousEntries,
+    previousDayEntry,
+    currentEntry,
+    targetDate
+  );
 
 export const syncTodayTasksWithYesterday = (
   yesterdayTasks: StandupPlanTask[],

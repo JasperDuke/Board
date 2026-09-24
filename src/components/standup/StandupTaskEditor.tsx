@@ -32,6 +32,8 @@ type StandupTaskEditorProps = {
   tasks: StandupPlanTask[];
   referenceDate: string;
   onChange: (tasks: StandupPlanTask[]) => void;
+  rollUpCount?: number;
+  onRollUp?: () => void;
 };
 
 type SortableTaskRowProps = {
@@ -184,6 +186,8 @@ export default function StandupTaskEditor({
   tasks,
   referenceDate,
   onChange,
+  rollUpCount = 0,
+  onRollUp,
 }: StandupTaskEditorProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -237,9 +241,16 @@ export default function StandupTaskEditor({
             Green on track · orange due today · red overdue
           </p>
         </div>
-        <Button type="button" size="xs" onClick={handleAddTask}>
-          + Add task
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {rollUpCount > 0 && onRollUp ? (
+            <Button type="button" size="xs" variant="secondary" onClick={onRollUp}>
+              Roll up ({rollUpCount})
+            </Button>
+          ) : null}
+          <Button type="button" size="xs" onClick={handleAddTask}>
+            + Add task
+          </Button>
+        </div>
       </div>
 
       {tasks.length === 0 ? (

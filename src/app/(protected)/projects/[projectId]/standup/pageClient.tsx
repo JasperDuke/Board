@@ -15,6 +15,7 @@ import MarkdownRenderer from "@/components/common/MarkdownRenderer";
 import { ProjectRole } from "@/lib/roles";
 import {
   createEmptyTask,
+  getTasksAvailableToRollUp,
   hasPlanContent,
   parseLegacySummaryToday,
   summarizeTaskCompletion,
@@ -1169,6 +1170,29 @@ export default function StandupPageClient({
     [yesterdayReviewDate]
   );
 
+  const previousDayEntryForRollUp = useMemo(() => {
+    if (!yesterdayReviewDate || !hasStructuredYesterdayTasks) return null;
+    return {
+      date: yesterdayReviewDate,
+      todayTasks: yesterdayTasks,
+    };
+  }, [hasStructuredYesterdayTasks, yesterdayReviewDate, yesterdayTasks]);
+
+  const rollUpCandidates = useMemo(
+    () => getTasksAvailableToRollUp(previousDayEntryForRollUp, todayTasks),
+    [previousDayEntryForRollUp, todayTasks]
+  );
+
+  const handleRollUpFromYesterday = useCallback(() => {
+    if (!rollUpCandidates.length) return;
+    setTodayTasks((currentTodayTasks) =>
+      [...currentTodayTasks, ...rollUpCandidates].map((task, index) => ({
+        ...task,
+        sortOrder: index,
+      }))
+    );
+  }, [rollUpCandidates]);
+
   const handleDraftReady = useCallback(
     (draft: { yesterday: string; today: string; blockers: string }) => {
       const parsedTasks = parseLegacySummaryToday(draft.today ?? "", mySelectedDate);
@@ -1704,6 +1728,8 @@ export default function StandupPageClient({
                         tasks={todayTasks}
                         referenceDate={mySelectedDate}
                         onChange={setTodayTasks}
+                        rollUpCount={rollUpCandidates.length}
+                        onRollUp={handleRollUpFromYesterday}
                       />
                     </div>
                     <p

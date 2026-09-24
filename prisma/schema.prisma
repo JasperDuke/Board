@@ -594,6 +594,7 @@ model DailyStandupEntry {
   date                   DateTime @db.Date
   summaryToday           String?
   todayTasks             Json?
+  skippedRollTaskIds     Json?
   progressSinceYesterday String?
   blockers               String?
   dependencies           String?

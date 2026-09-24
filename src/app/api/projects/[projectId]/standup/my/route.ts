@@ -20,8 +20,10 @@ import {
   buildEditableTasksForDate,
   buildYesterdayReviewTasks,
   hasPlanContent,
-  mergeOpenTasksForDate,
+  computeSkippedRollTaskIds,
   normalizeIncomingTasks,
+  parseSkippedRollTaskIds,
+  parseStructuredTodayTasks,
   tasksToSummaryToday,
 } from "@/lib/standupTasks";
 import { parseDateOnly, parseTimeOnDate } from "@/lib/standupWindow";
@@ -157,9 +159,7 @@ export async function GET(
     entry,
     date
   );
-  const displayTasks = entry
-    ? mergeOpenTasksForDate(previousEntries, entry, date)
-    : editableTasks;
+  const displayTasks = editableTasks;
 
   if (!entry) {
     return NextResponse.json({
@@ -334,9 +334,7 @@ const upsertEntry = async (
     normalizedTasks.length > 0
       ? tasksToSummaryToday(normalizedTasks)
       : todayPlan ?? summaryToday;
-  const yesterdayDate = parseDateOnly(yesterdayDateInput ?? null);
-  const hasStructuredYesterdayReview =
-    Boolean(yesterdayDate) && normalizedYesterdayTasks.length > 0;
+  const hasStructuredYesterdayReview = normalizedYesterdayTasks.length > 0;
   const normalizedProgress = hasStructuredYesterdayReview
     ? null
     : yesterdayWork ?? progressSinceYesterday;
@@ -347,27 +345,63 @@ const upsertEntry = async (
     ...validResearchIds,
   ], storedTodayTasks);
 
+  const standupSettings = await prisma.projectSettings.findUnique({
+    where: { projectId },
+    select: { standupWeekendDisabled: true },
+  });
+
+  const previousDayEntryForSave = await getPreviousStandupDayEntry(
+    projectId,
+    targetUserId,
+    date,
+    standupSettings?.standupWeekendDisabled ?? false
+  );
+
+  const resolvedYesterdayDate =
+    parseDateOnly(yesterdayDateInput ?? null) ?? previousDayEntryForSave?.date ?? null;
+
+  const previousDayTasksToStore = hasStructuredYesterdayReview
+    ? normalizedYesterdayTasks
+    : null;
+
+  const existingTodayEntry = await prisma.dailyStandupEntry.findUnique({
+    where: {
+      projectId_userId_date: {
+        projectId,
+        userId: targetUserId,
+        date,
+      },
+    },
+    select: { skippedRollTaskIds: true },
+  });
+
+  const skippedRollTaskIds = computeSkippedRollTaskIds(
+    previousDayEntryForSave,
+    normalizedTasks,
+    parseSkippedRollTaskIds(existingTodayEntry?.skippedRollTaskIds)
+  );
+
   const entry = await prisma.$transaction(async (tx) => {
-    if (yesterdayDate && normalizedYesterdayTasks.length > 0) {
+    if (resolvedYesterdayDate && previousDayTasksToStore?.length) {
       await tx.dailyStandupEntry.upsert({
         where: {
           projectId_userId_date: {
             projectId,
             userId: targetUserId,
-            date: yesterdayDate,
+            date: resolvedYesterdayDate,
           },
         },
         update: {
-          todayTasks: normalizedYesterdayTasks,
-          summaryToday: tasksToSummaryToday(normalizedYesterdayTasks),
+          todayTasks: previousDayTasksToStore,
+          summaryToday: tasksToSummaryToday(previousDayTasksToStore),
           progressSinceYesterday: null,
         },
         create: {
           projectId,
           userId: targetUserId,
-          date: yesterdayDate,
-          todayTasks: normalizedYesterdayTasks,
-          summaryToday: tasksToSummaryToday(normalizedYesterdayTasks),
+          date: resolvedYesterdayDate,
+          todayTasks: previousDayTasksToStore,
+          summaryToday: tasksToSummaryToday(previousDayTasksToStore),
           progressSinceYesterday: null,
           isComplete: false,
         },
@@ -385,6 +419,8 @@ const upsertEntry = async (
       update: {
         summaryToday: normalizedSummaryToday ?? null,
         todayTasks: storedTodayTasks ?? Prisma.DbNull,
+        skippedRollTaskIds:
+          skippedRollTaskIds.length > 0 ? skippedRollTaskIds : Prisma.DbNull,
         progressSinceYesterday: normalizedProgress ?? null,
         blockers: normalizedBlockers ?? null,
         dependencies: dependencies ?? null,
@@ -397,6 +433,8 @@ const upsertEntry = async (
         date,
         summaryToday: normalizedSummaryToday ?? null,
         todayTasks: storedTodayTasks ?? Prisma.DbNull,
+        skippedRollTaskIds:
+          skippedRollTaskIds.length > 0 ? skippedRollTaskIds : Prisma.DbNull,
         progressSinceYesterday: normalizedProgress ?? null,
         blockers: normalizedBlockers ?? null,
         dependencies: dependencies ?? null,
@@ -500,7 +538,7 @@ const upsertEntry = async (
     result,
     date
   );
-  const displayTasks = mergeOpenTasksForDate(previousEntries, result, date);
+  const displayTasks = editableTasks;
 
   return NextResponse.json(
     {
