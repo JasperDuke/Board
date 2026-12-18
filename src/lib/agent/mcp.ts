@@ -1,0 +1,521 @@
+import { IssuePriority, IssueStatus, IssueType } from "../prismaEnums";
+import { logError } from "../logger";
+import { AgentApiError } from "./errors";
+import {
+  createAgentTicket,
+  getAgentTicket,
+  listAgentTickets,
+  listAgentUsers,
+  updateAgentTicketStatus,
+} from "./service";
+
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"] as const;
+const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+
+export const MCP_SERVER_INFO = {
+  name: "bboard-agent-mcp",
+  version: "1.0.0",
+} as const;
+
+export type JsonRpcId = string | number | null;
+
+export type JsonRpcRequest = {
+  jsonrpc: "2.0";
+  id?: JsonRpcId;
+  method: string;
+  params?: Record<string, unknown>;
+};
+
+export type JsonRpcResponse = {
+  jsonrpc: "2.0";
+  id: JsonRpcId;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+    data?: unknown;
+  };
+};
+
+type McpToolDefinition = {
+  name: string;
+  description: string;
+  inputSchema: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required?: string[];
+    additionalProperties?: boolean;
+  };
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+  };
+};
+
+const STATUS_VALUES = Object.values(IssueStatus);
+const TYPE_VALUES = Object.values(IssueType);
+const PRIORITY_VALUES = Object.values(IssuePriority);
+
+export const MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: "list_users",
+    description:
+      "List available users so you can select reporter, assignee, or secondaryAssignee when creating or filtering tickets. Pass project to list only members of that project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description: "Optional project ID or key (e.g. 'AP') to scope users to project members.",
+        },
+        search: {
+          type: "string",
+          description: "Optional search string matching user name or email.",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "create_ticket",
+    description:
+      "Create a new ticket (story, bug, or task). You can set reporter, assignee, and secondaryAssignee using user ID, email, or name. Call list_users first if unsure of exact user names.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Ticket title (required).",
+        },
+        description: {
+          type: "string",
+          description: "Detailed ticket description (supports markdown).",
+        },
+        project: {
+          type: "string",
+          description:
+            "Project ID or key (e.g. 'AP'). Optional if a default project is configured or only one active project exists.",
+        },
+        type: {
+          type: "string",
+          enum: TYPE_VALUES,
+          description: "Ticket type. Defaults to TASK.",
+        },
+        priority: {
+          type: "string",
+          enum: PRIORITY_VALUES,
+          description: "Ticket priority. Defaults to MEDIUM.",
+        },
+        status: {
+          type: "string",
+          enum: STATUS_VALUES,
+          description: "Initial ticket status. Defaults to TODO.",
+        },
+        reporter: {
+          type: "string",
+          description: "Reporter user ID, email, or name.",
+        },
+        assignee: {
+          type: "string",
+          description: "Primary assignee user ID, email, or name (must be a project member).",
+        },
+        secondaryAssignee: {
+          type: "string",
+          description: "Secondary (2nd) assignee user ID, email, or name (must be a project member).",
+        },
+        sprint: {
+          type: "string",
+          description: "Optional sprint ID or exact name.",
+        },
+        epic: {
+          type: "string",
+          description: "Optional epic ID or exact title.",
+        },
+        storyPoints: {
+          type: "number",
+          description: "Optional non-negative story point estimate.",
+        },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "list_tickets",
+    description:
+      "List and filter tickets. Use this to answer questions like 'what are my tickets?', 'what am I assigned to?', 'what is left to do?', or 'what is in review?'.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        username: {
+          type: "string",
+          description:
+            "User ID, email, or name. By default returns tickets where the user is reporter, assignee, or secondaryAssignee.",
+        },
+        role: {
+          type: "string",
+          enum: ["any", "assigned", "assignee", "secondaryAssignee", "reporter"],
+          description:
+            "Narrows how username is matched: 'any' (default), 'assigned' (primary or 2nd assignee), 'assignee', 'secondaryAssignee', or 'reporter'.",
+        },
+        reporter: {
+          type: "string",
+          description: "Filter by reporter (user ID, email, or name).",
+        },
+        assignee: {
+          type: "string",
+          description: "Filter by primary assignee (user ID, email, or name).",
+        },
+        secondaryAssignee: {
+          type: "string",
+          description: "Filter by secondary assignee (user ID, email, or name).",
+        },
+        status: {
+          type: "string",
+          description:
+            "Filter by status or comma-separated statuses (e.g. 'TODO', 'TODO,IN_REVIEW'). Allowed: TODO, IN_PROGRESS, IN_REVIEW, DONE.",
+        },
+        excludeStatus: {
+          type: "string",
+          description:
+            "Exclude status or comma-separated statuses (e.g. 'DONE' to find remaining/open tickets).",
+        },
+        type: {
+          type: "string",
+          enum: TYPE_VALUES,
+          description: "Filter by ticket type.",
+        },
+        priority: {
+          type: "string",
+          enum: PRIORITY_VALUES,
+          description: "Filter by ticket priority.",
+        },
+        project: {
+          type: "string",
+          description: "Filter by project ID or key (e.g. 'AP').",
+        },
+        sprint: {
+          type: "string",
+          description: "Filter by sprint ID or exact name.",
+        },
+        search: {
+          type: "string",
+          description: "Search text in ticket key, title, or description.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum number of tickets to return (default 50, max 100).",
+        },
+        offset: {
+          type: "integer",
+          description: "Number of tickets to skip for pagination (default 0).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "get_ticket",
+    description: "Get full details of a single ticket by its ID or key (e.g. 'A-629').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ticketId: {
+          type: "string",
+          description: "Ticket ID or key (e.g. 'A-629').",
+        },
+        project: {
+          type: "string",
+          description:
+            "Optional project ID or key to disambiguate if the same ticket key exists in multiple projects.",
+        },
+      },
+      required: ["ticketId"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "update_ticket_status",
+    description:
+      "Update the status of a ticket by ID or key. Records status history and an AI audit log entry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ticketId: {
+          type: "string",
+          description: "Ticket ID or key (e.g. 'A-629').",
+        },
+        status: {
+          type: "string",
+          enum: STATUS_VALUES,
+          description: "New status: TODO, IN_PROGRESS, IN_REVIEW, or DONE.",
+        },
+        updatedBy: {
+          type: "string",
+          description: "Optional user ID, email, or name to record as the person who requested the change.",
+        },
+        project: {
+          type: "string",
+          description: "Optional project ID or key to disambiguate duplicate ticket keys.",
+        },
+      },
+      required: ["ticketId", "status"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+];
+
+const toOptionalString = (value: unknown): string | null => {
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return String(value);
+  return null;
+};
+
+const jsonRpcError = (
+  id: JsonRpcId,
+  code: number,
+  message: string,
+  data?: unknown
+): JsonRpcResponse => ({
+  jsonrpc: "2.0",
+  id,
+  error: {
+    code,
+    message,
+    ...(data !== undefined ? { data } : {}),
+  },
+});
+
+const toolSuccess = (payload: unknown) => ({
+  content: [
+    {
+      type: "text",
+      text: JSON.stringify(payload, null, 2),
+    },
+  ],
+  isError: false,
+});
+
+const toolError = (code: string, message: string, details?: Record<string, unknown>) => ({
+  content: [
+    {
+      type: "text",
+      text: JSON.stringify(
+        {
+          error: {
+            code,
+            message,
+            ...(details ? { details } : {}),
+          },
+        },
+        null,
+        2
+      ),
+    },
+  ],
+  isError: true,
+});
+
+async function executeTool(
+  name: string,
+  args: Record<string, unknown>
+): Promise<ReturnType<typeof toolSuccess>> {
+  try {
+    switch (name) {
+      case "list_users": {
+        const result = await listAgentUsers({
+          project: toOptionalString(args.project),
+          search: toOptionalString(args.search),
+        });
+        return toolSuccess(result);
+      }
+
+      case "create_ticket": {
+        const result = await createAgentTicket(args);
+        return toolSuccess(result);
+      }
+
+      case "list_tickets": {
+        const result = await listAgentTickets({
+          username: toOptionalString(args.username),
+          role: toOptionalString(args.role),
+          reporter: toOptionalString(args.reporter),
+          assignee: toOptionalString(args.assignee),
+          secondaryAssignee: toOptionalString(args.secondaryAssignee),
+          status: toOptionalString(args.status),
+          excludeStatus: toOptionalString(args.excludeStatus),
+          type: toOptionalString(args.type),
+          priority: toOptionalString(args.priority),
+          project: toOptionalString(args.project),
+          sprint: toOptionalString(args.sprint),
+          search: toOptionalString(args.search),
+          limit: toOptionalString(args.limit),
+          offset: toOptionalString(args.offset),
+        });
+        return toolSuccess(result);
+      }
+
+      case "get_ticket": {
+        const ticketId = toOptionalString(args.ticketId);
+        if (!ticketId) {
+          return toolError("VALIDATION_ERROR", "ticketId is required.");
+        }
+        const result = await getAgentTicket(ticketId, {
+          project: toOptionalString(args.project),
+        });
+        return toolSuccess(result);
+      }
+
+      case "update_ticket_status": {
+        const ticketId = toOptionalString(args.ticketId);
+        if (!ticketId) {
+          return toolError("VALIDATION_ERROR", "ticketId is required.");
+        }
+        const result = await updateAgentTicketStatus(ticketId, args, {
+          project: toOptionalString(args.project),
+        });
+        return toolSuccess(result);
+      }
+
+      default:
+        return toolError("UNKNOWN_TOOL", `Unknown tool "${name}".`);
+    }
+  } catch (error) {
+    if (error instanceof AgentApiError) {
+      return toolError(error.code, error.message, error.details);
+    }
+
+    logError(`MCP tool error: ${name}`, error);
+    return toolError("INTERNAL_ERROR", "An unexpected error occurred while executing the tool.");
+  }
+}
+
+export async function handleMcpMessage(
+  raw: unknown
+): Promise<JsonRpcResponse | null> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return jsonRpcError(null, -32600, "Invalid Request: expected a JSON-RPC 2.0 object.");
+  }
+
+  const msg = raw as Record<string, unknown>;
+  const id: JsonRpcId | undefined =
+    typeof msg.id === "string" || typeof msg.id === "number" || msg.id === null
+      ? (msg.id as JsonRpcId)
+      : undefined;
+
+  if (msg.jsonrpc !== "2.0" || typeof msg.method !== "string" || !msg.method) {
+    return jsonRpcError(id ?? null, -32600, "Invalid Request: jsonrpc '2.0' and method are required.");
+  }
+
+  const { method } = msg;
+  const params =
+    msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+      ? (msg.params as Record<string, unknown>)
+      : {};
+
+  // Notifications have no id and expect no JSON-RPC response body.
+  if (id === undefined || method.startsWith("notifications/")) {
+    return null;
+  }
+
+  switch (method) {
+    case "initialize": {
+      const requestedVersion =
+        typeof params.protocolVersion === "string" ? params.protocolVersion : "";
+      const protocolVersion = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(
+        requestedVersion
+      )
+        ? requestedVersion
+        : DEFAULT_PROTOCOL_VERSION;
+
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion,
+          capabilities: {
+            tools: { listChanged: false },
+          },
+          serverInfo: MCP_SERVER_INFO,
+        },
+      };
+    }
+
+    case "ping":
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {},
+      };
+
+    case "tools/list":
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          tools: MCP_TOOLS,
+        },
+      };
+
+    case "tools/call": {
+      const toolName = typeof params.name === "string" ? params.name : "";
+      if (!toolName) {
+        return jsonRpcError(id, -32602, "Invalid params: tool name is required.");
+      }
+
+      const known = MCP_TOOLS.some((tool) => tool.name === toolName);
+      if (!known) {
+        return jsonRpcError(id, -32602, `Unknown tool: ${toolName}`);
+      }
+
+      const toolArgs =
+        params.arguments &&
+        typeof params.arguments === "object" &&
+        !Array.isArray(params.arguments)
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+
+      const result = await executeTool(toolName, toolArgs);
+      return {
+        jsonrpc: "2.0",
+        id,
+        result,
+      };
+    }
+
+    default:
+      return jsonRpcError(id, -32601, `Method not found: ${method}`);
+  }
+}
