@@ -1,5 +1,10 @@
 import { IssuePriority, IssueStatus, IssueType } from "../prismaEnums";
 import { logError } from "../logger";
+import {
+  createAgentDailyTask,
+  getAgentDailyTasks,
+  updateAgentDailyTaskStatus,
+} from "./dailyTasks";
 import { AgentApiError } from "./errors";
 import {
   createAgentTicket,
@@ -295,6 +300,118 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       openWorldHint: false,
     },
   },
+  {
+    name: "get_daily_tasks",
+    description:
+      "Read a user's daily stand-up tasks for a specific day (defaults to today). Automatically includes unfinished tasks rolled over from the previous stand-up day, plus yesterday's task summary.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        username: {
+          type: "string",
+          description: "User ID, email, or name (must be a project member).",
+        },
+        date: {
+          type: "string",
+          description:
+            "Optional target date in YYYY-MM-DD format, or 'today', 'yesterday', 'tomorrow'. Defaults to today.",
+        },
+        project: {
+          type: "string",
+          description:
+            "Optional project ID or key. Uses AGENT_DEFAULT_PROJECT or the single active project if omitted.",
+        },
+      },
+      required: ["username"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "create_daily_task",
+    description:
+      "Create a new daily stand-up task for a user on a specified day (defaults to today). Preserves existing tasks and rolled-over tasks for that day.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        username: {
+          type: "string",
+          description: "User ID, email, or name (must be a project member).",
+        },
+        text: {
+          type: "string",
+          description: "Task description text (required).",
+        },
+        date: {
+          type: "string",
+          description:
+            "Day to schedule the task on: YYYY-MM-DD, 'today', 'yesterday', or 'tomorrow'. Defaults to today.",
+        },
+        deadline: {
+          type: "string",
+          description: "Optional deadline date in YYYY-MM-DD format (or 'today'/'tomorrow').",
+        },
+        project: {
+          type: "string",
+          description:
+            "Optional project ID or key. Uses AGENT_DEFAULT_PROJECT or the single active project if omitted.",
+        },
+      },
+      required: ["username", "text"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "update_daily_task_status",
+    description:
+      "Mark a user's daily stand-up task as finished (done: true) or not finished (done: false). Accepts either the task UUID (from get_daily_tasks) or matching task text.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        username: {
+          type: "string",
+          description: "User ID, email, or name (must be a project member).",
+        },
+        taskId: {
+          type: "string",
+          description: "Task ID (from get_daily_tasks) or unique matching task text.",
+        },
+        done: {
+          type: "boolean",
+          description: "Set true to mark finished (default), or false to mark unfinished.",
+        },
+        date: {
+          type: "string",
+          description:
+            "Optional date of the task in YYYY-MM-DD format, or 'today', 'yesterday', 'tomorrow'. Defaults to today.",
+        },
+        project: {
+          type: "string",
+          description:
+            "Optional project ID or key. Uses AGENT_DEFAULT_PROJECT or the single active project if omitted.",
+        },
+      },
+      required: ["username", "taskId"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
 ];
 
 const toOptionalString = (value: unknown): string | null => {
@@ -406,6 +523,29 @@ async function executeTool(
         const result = await updateAgentTicketStatus(ticketId, args, {
           project: toOptionalString(args.project),
         });
+        return toolSuccess(result);
+      }
+
+      case "get_daily_tasks": {
+        const result = await getAgentDailyTasks({
+          username: toOptionalString(args.username),
+          date: toOptionalString(args.date),
+          project: toOptionalString(args.project),
+        });
+        return toolSuccess(result);
+      }
+
+      case "create_daily_task": {
+        const result = await createAgentDailyTask(args);
+        return toolSuccess(result);
+      }
+
+      case "update_daily_task_status": {
+        const taskId = toOptionalString(args.taskId);
+        if (!taskId) {
+          return toolError("VALIDATION_ERROR", "taskId is required.");
+        }
+        const result = await updateAgentDailyTaskStatus(taskId, args);
         return toolSuccess(result);
       }
 

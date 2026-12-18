@@ -8,6 +8,9 @@ const mockCreateAgentTicket = vi.fn();
 const mockListAgentTickets = vi.fn();
 const mockGetAgentTicket = vi.fn();
 const mockUpdateAgentTicketStatus = vi.fn();
+const mockGetAgentDailyTasks = vi.fn();
+const mockCreateAgentDailyTask = vi.fn();
+const mockUpdateAgentDailyTaskStatus = vi.fn();
 
 vi.mock("@/lib/agent/service", () => ({
   __esModule: true,
@@ -16,6 +19,13 @@ vi.mock("@/lib/agent/service", () => ({
   listAgentTickets: (...args: unknown[]) => mockListAgentTickets(...args),
   getAgentTicket: (...args: unknown[]) => mockGetAgentTicket(...args),
   updateAgentTicketStatus: (...args: unknown[]) => mockUpdateAgentTicketStatus(...args),
+}));
+
+vi.mock("@/lib/agent/dailyTasks", () => ({
+  __esModule: true,
+  getAgentDailyTasks: (...args: unknown[]) => mockGetAgentDailyTasks(...args),
+  createAgentDailyTask: (...args: unknown[]) => mockCreateAgentDailyTask(...args),
+  updateAgentDailyTaskStatus: (...args: unknown[]) => mockUpdateAgentDailyTaskStatus(...args),
 }));
 
 const TEST_API_KEY = "test-mcp-secret";
@@ -77,7 +87,7 @@ describe("MCP endpoint (/api/agent/mcp)", () => {
     expect(res.status).toBe(202);
   });
 
-  it("lists all 5 tools via tools/list", async () => {
+  it("lists all 8 tools via tools/list", async () => {
     const res = await postMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -88,6 +98,9 @@ describe("MCP endpoint (/api/agent/mcp)", () => {
       "list_tickets",
       "get_ticket",
       "update_ticket_status",
+      "get_daily_tasks",
+      "create_daily_task",
+      "update_daily_task_status",
     ]);
   });
 
@@ -212,5 +225,63 @@ describe("MCP endpoint (/api/agent/mcp)", () => {
     const { GET, DELETE } = await import("../mcp/route");
     expect((await GET()).status).toBe(405);
     expect((await DELETE()).status).toBe(405);
+  });
+
+  it("dispatches tools/call for daily task tools", async () => {
+    mockGetAgentDailyTasks.mockResolvedValue({ date: "2026-12-18", tasks: [] });
+    mockCreateAgentDailyTask.mockResolvedValue({
+      date: "2026-12-19",
+      task: { id: "dt-1", text: "Deploy", done: false },
+    });
+    mockUpdateAgentDailyTaskStatus.mockResolvedValue({
+      date: "2026-12-18",
+      task: { id: "dt-1", text: "Deploy", done: true },
+      done: true,
+      changed: true,
+    });
+
+    const res = await postMcp([
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "get_daily_tasks", arguments: { username: "Jordan", date: "today" } },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "create_daily_task",
+          arguments: { username: "Jordan", text: "Deploy", date: "2026-12-19" },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: {
+          name: "update_daily_task_status",
+          arguments: { username: "Jordan", taskId: "dt-1", done: true },
+        },
+      },
+    ]);
+
+    expect(res.status).toBe(200);
+    expect(mockGetAgentDailyTasks).toHaveBeenCalledWith({
+      username: "Jordan",
+      date: "today",
+      project: null,
+    });
+    expect(mockCreateAgentDailyTask).toHaveBeenCalledWith({
+      username: "Jordan",
+      text: "Deploy",
+      date: "2026-12-19",
+    });
+    expect(mockUpdateAgentDailyTaskStatus).toHaveBeenCalledWith("dt-1", {
+      username: "Jordan",
+      taskId: "dt-1",
+      done: true,
+    });
   });
 });

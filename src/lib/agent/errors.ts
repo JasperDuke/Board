@@ -16,6 +16,8 @@ export type AgentErrorCode =
   | "EPIC_NOT_FOUND"
   | "TICKET_NOT_FOUND"
   | "AMBIGUOUS_TICKET"
+  | "TASK_NOT_FOUND"
+  | "AMBIGUOUS_TASK"
   | "INTERNAL_ERROR";
 
 export class AgentApiError extends Error {
