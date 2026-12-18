@@ -202,20 +202,35 @@ export async function resolveProject(
       OR: [
         { id: target },
         { key: { equals: target, mode: "insensitive" } },
+        { name: { equals: target, mode: "insensitive" } },
       ],
     },
     include,
   });
 
-  if (!project) {
-    throw new AgentApiError(
-      "PROJECT_NOT_FOUND",
-      `Project "${target}" was not found.`,
-      404
-    );
+  if (project) {
+    return project;
   }
 
-  return project;
+  const partialMatches = await prisma.project.findMany({
+    where: {
+      name: { contains: target, mode: "insensitive" },
+    },
+    include,
+    take: 2,
+  });
+
+  if (partialMatches.length === 1) {
+    return partialMatches[0];
+  }
+
+  throw new AgentApiError(
+    "PROJECT_NOT_FOUND",
+    partialMatches.length > 1
+      ? `Multiple projects match "${target}". Provide an exact project id or key.`
+      : `Project "${target}" was not found.`,
+    partialMatches.length > 1 ? 409 : 404
+  );
 }
 
 const findMatchingUsers = async (

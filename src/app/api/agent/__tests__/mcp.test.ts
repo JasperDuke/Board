@@ -11,6 +11,10 @@ const mockUpdateAgentTicketStatus = vi.fn();
 const mockGetAgentDailyTasks = vi.fn();
 const mockCreateAgentDailyTask = vi.fn();
 const mockUpdateAgentDailyTaskStatus = vi.fn();
+const mockGetAgentSprintOverview = vi.fn();
+const mockListAgentSprints = vi.fn();
+const mockGetAgentBlockers = vi.fn();
+const mockGetAgentSprintDevSummary = vi.fn();
 
 vi.mock("@/lib/agent/service", () => ({
   __esModule: true,
@@ -26,6 +30,18 @@ vi.mock("@/lib/agent/dailyTasks", () => ({
   getAgentDailyTasks: (...args: unknown[]) => mockGetAgentDailyTasks(...args),
   createAgentDailyTask: (...args: unknown[]) => mockCreateAgentDailyTask(...args),
   updateAgentDailyTaskStatus: (...args: unknown[]) => mockUpdateAgentDailyTaskStatus(...args),
+}));
+
+vi.mock("@/lib/agent/sprints", () => ({
+  __esModule: true,
+  getAgentSprintOverview: (...args: unknown[]) => mockGetAgentSprintOverview(...args),
+  listAgentSprints: (...args: unknown[]) => mockListAgentSprints(...args),
+}));
+
+vi.mock("@/lib/agent/reports", () => ({
+  __esModule: true,
+  getAgentBlockers: (...args: unknown[]) => mockGetAgentBlockers(...args),
+  getAgentSprintDevSummary: (...args: unknown[]) => mockGetAgentSprintDevSummary(...args),
 }));
 
 const TEST_API_KEY = "test-mcp-secret";
@@ -87,7 +103,7 @@ describe("MCP endpoint (/api/agent/mcp)", () => {
     expect(res.status).toBe(202);
   });
 
-  it("lists all 8 tools via tools/list", async () => {
+  it("lists all 12 tools via tools/list", async () => {
     const res = await postMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -101,6 +117,10 @@ describe("MCP endpoint (/api/agent/mcp)", () => {
       "get_daily_tasks",
       "create_daily_task",
       "update_daily_task_status",
+      "get_sprint_overview",
+      "list_sprints",
+      "get_blockers",
+      "get_sprint_dev_summary",
     ]);
   });
 
@@ -282,6 +302,67 @@ describe("MCP endpoint (/api/agent/mcp)", () => {
       username: "Jordan",
       taskId: "dt-1",
       done: true,
+    });
+  });
+
+  it("dispatches tools/call for sprint tools", async () => {
+    mockGetAgentSprintOverview.mockResolvedValue({ sprint: { name: "Sprint 36" } });
+    mockListAgentSprints.mockResolvedValue({ sprints: [], total: 0 });
+
+    const res = await postMcp([
+      {
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: { name: "get_sprint_overview", arguments: { project: "AP" } },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: { name: "list_sprints", arguments: { status: "ACTIVE" } },
+      },
+    ]);
+
+    expect(res.status).toBe(200);
+    expect(mockGetAgentSprintOverview).toHaveBeenCalledWith({ project: "AP", sprint: null });
+    expect(mockListAgentSprints).toHaveBeenCalledWith({ project: null, status: "ACTIVE" });
+  });
+
+  it("dispatches tools/call for report tools", async () => {
+    mockGetAgentBlockers.mockResolvedValue({ total: 1, blockers: [] });
+    mockGetAgentSprintDevSummary.mockResolvedValue({ developers: [] });
+
+    const res = await postMcp([
+      {
+        jsonrpc: "2.0",
+        id: 30,
+        method: "tools/call",
+        params: {
+          name: "get_blockers",
+          arguments: { project: "Atenxion", days: 14, includeDependencies: false },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 31,
+        method: "tools/call",
+        params: { name: "get_sprint_dev_summary", arguments: { sprint: "Sprint 36" } },
+      },
+    ]);
+
+    expect(res.status).toBe(200);
+    expect(mockGetAgentBlockers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        project: "Atenxion",
+        days: "14",
+        includeDependencies: false,
+      })
+    );
+    expect(mockGetAgentSprintDevSummary).toHaveBeenCalledWith({
+      project: null,
+      sprint: "Sprint 36",
+      username: null,
     });
   });
 });

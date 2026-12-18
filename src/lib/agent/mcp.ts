@@ -1,4 +1,4 @@
-import { IssuePriority, IssueStatus, IssueType } from "../prismaEnums";
+import { IssuePriority, IssueStatus, IssueType, SprintStatus } from "../prismaEnums";
 import { logError } from "../logger";
 import {
   createAgentDailyTask,
@@ -6,6 +6,8 @@ import {
   updateAgentDailyTaskStatus,
 } from "./dailyTasks";
 import { AgentApiError } from "./errors";
+import { getAgentBlockers, getAgentSprintDevSummary } from "./reports";
+import { getAgentSprintOverview, listAgentSprints } from "./sprints";
 import {
   createAgentTicket,
   getAgentTicket,
@@ -62,6 +64,7 @@ type McpToolDefinition = {
 const STATUS_VALUES = Object.values(IssueStatus);
 const TYPE_VALUES = Object.values(IssueType);
 const PRIORITY_VALUES = Object.values(IssuePriority);
+const SPRINT_STATUS_VALUES = Object.values(SprintStatus);
 
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -412,6 +415,141 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       openWorldHint: false,
     },
   },
+  {
+    name: "get_sprint_overview",
+    description:
+      "Get the current active sprint (or a specific sprint by ID/name) along with close date (endDate), days remaining, total tickets in the sprint, breakdown by status/type/priority, bug count, open bug count, bug rate percentage, completion rate, story points, and project backlog totals (including backlog bug counts).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description:
+            "Optional project ID or key (e.g. 'AP'). Uses AGENT_DEFAULT_PROJECT or the single active project if omitted.",
+        },
+        sprint: {
+          type: "string",
+          description:
+            "Optional sprint ID or exact name (e.g. 'Sprint 36'). If omitted, returns the currently ACTIVE sprint.",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "list_sprints",
+    description:
+      "List sprints in a project (active, planned, or completed) with their start/end dates and ticket counts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description:
+            "Optional project ID or key (e.g. 'AP'). Uses AGENT_DEFAULT_PROJECT or the single active project if omitted.",
+        },
+        status: {
+          type: "string",
+          enum: SPRINT_STATUS_VALUES,
+          description: "Optional filter by sprint status: PLANNED, ACTIVE, or COMPLETED.",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "get_blockers",
+    description:
+      "Get reported blockers (and optionally dependencies) from daily stand-up entries. Filters out empty or placeholder entries like 'none' or 'N/A' and includes linked tickets.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description:
+            "Optional project ID, key (e.g. 'AP'), or name (e.g. 'Atenxion'). Pass 'all' to search across all projects. Defaults to AGENT_DEFAULT_PROJECT if set.",
+        },
+        username: {
+          type: "string",
+          description: "Optional user ID, email, or name to filter blockers reported by a specific person.",
+        },
+        date: {
+          type: "string",
+          description: "Optional single date: YYYY-MM-DD, 'today', 'yesterday', or 'tomorrow'.",
+        },
+        from: {
+          type: "string",
+          description: "Optional start date of range (YYYY-MM-DD or 'today'/'yesterday').",
+        },
+        to: {
+          type: "string",
+          description: "Optional end date of range (YYYY-MM-DD or 'today'/'yesterday').",
+        },
+        days: {
+          type: "integer",
+          description: "Number of recent days to look back when date/from/to are omitted (default 7, max 90).",
+        },
+        includeDependencies: {
+          type: "boolean",
+          description: "Include stand-up dependencies alongside blockers (default true).",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum number of blocker entries to return (default 50, max 200).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "get_sprint_dev_summary",
+    description:
+      "Get a per-developer summary of ticket counts, completed tickets (by type: STORY/BUG/TASK), statuses, story points, and completion rate in a specific sprint (defaults to the currently ACTIVE sprint). Also shows secondary assignee counts and unassigned tickets.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: {
+          type: "string",
+          description:
+            "Optional project ID, key (e.g. 'AP'), or name. Uses AGENT_DEFAULT_PROJECT or the single active project if omitted.",
+        },
+        sprint: {
+          type: "string",
+          description:
+            "Optional sprint ID or exact name (e.g. 'Sprint 36'). If omitted, uses the currently ACTIVE sprint.",
+        },
+        username: {
+          type: "string",
+          description: "Optional user ID, email, or name to filter the summary to a single developer.",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
 ];
 
 const toOptionalString = (value: unknown): string | null => {
@@ -546,6 +684,46 @@ async function executeTool(
           return toolError("VALIDATION_ERROR", "taskId is required.");
         }
         const result = await updateAgentDailyTaskStatus(taskId, args);
+        return toolSuccess(result);
+      }
+
+      case "get_sprint_overview": {
+        const result = await getAgentSprintOverview({
+          project: toOptionalString(args.project),
+          sprint: toOptionalString(args.sprint),
+        });
+        return toolSuccess(result);
+      }
+
+      case "list_sprints": {
+        const result = await listAgentSprints({
+          project: toOptionalString(args.project),
+          status: toOptionalString(args.status),
+        });
+        return toolSuccess(result);
+      }
+
+      case "get_blockers": {
+        const result = await getAgentBlockers({
+          project: toOptionalString(args.project),
+          username: toOptionalString(args.username),
+          date: toOptionalString(args.date),
+          from: toOptionalString(args.from),
+          to: toOptionalString(args.to),
+          days: toOptionalString(args.days),
+          includeDependencies:
+            typeof args.includeDependencies === "boolean" ? args.includeDependencies : true,
+          limit: toOptionalString(args.limit),
+        });
+        return toolSuccess(result);
+      }
+
+      case "get_sprint_dev_summary": {
+        const result = await getAgentSprintDevSummary({
+          project: toOptionalString(args.project),
+          sprint: toOptionalString(args.sprint),
+          username: toOptionalString(args.username),
+        });
         return toolSuccess(result);
       }
 
